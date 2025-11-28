@@ -1,0 +1,215 @@
+<script>
+    let ws = null;
+    let currentUserId = null;
+    let receiverId = null;
+    const API_BASE_URL = 'http://localhost:8000';
+
+    async function loadHistory() {
+        const userId = document.getElementById('userId').value;
+        const otherUserId = document.getElementById('receiverId').value;
+
+        if (!userId || !otherUserId) {
+            alert('Please enter both User IDs');
+            return;
+        }
+
+        try {
+            document.getElementById('status').textContent = 'Loading...';
+            document.getElementById('status').className = 'status loading';
+
+            const response = await fetch(
+                `${API_BASE_URL}/chat/messages/${otherUserId}?current_user_id=${userId}&limit=50&offset=0`
+            );
+
+            if (!response.ok) {
+                throw new Error('Failed to load messages');
+            }
+
+            const messages = await response.json();
+            
+            // Limpiar mensajes actuales
+            document.getElementById('messages').innerHTML = '';
+
+            // Mostrar mensajes en orden inverso (más antiguos primero)
+            messages.reverse().forEach(msg => {
+                displayHistoryMessage(msg);
+            });
+
+            console.log(`✅ Loaded ${messages.length} messages from history`);
+            
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                document.getElementById('status').textContent = 'Connected';
+                document.getElementById('status').className = 'status connected';
+            } else {
+                document.getElementById('status').textContent = 'Disconnected';
+                document.getElementById('status').className = 'status disconnected';
+            }
+
+            // Scroll al final
+            const messagesDiv = document.getElementById('messages');
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+
+        } catch (error) {
+            console.error('Error loading history:', error);
+            alert('Failed to load message history. Make sure the server is running.');
+            document.getElementById('status').textContent = 'Error';
+            document.getElementById('status').className = 'status disconnected';
+        }
+    }
+
+    async function connect() {
+        const userId = document.getElementById('userId').value;
+        const otherUserId = document.getElementById('receiverId').value;
+
+        if (!userId) {
+            alert('Please enter your User ID');
+            return;
+        }
+
+        if (!otherUserId) {
+            alert('Please enter Receiver User ID');
+            return;
+        }
+
+        currentUserId = parseInt(userId);
+        receiverId = parseInt(otherUserId);
+
+        // Primero cargar el historial
+        await loadHistory();
+
+        // Luego conectar WebSocket
+        ws = new WebSocket(`ws://localhost:8000/ws/${userId}`);
+
+        ws.onopen = () => {
+            console.log('Connected to WebSocket');
+            document.getElementById('status').textContent = 'Connected';
+            document.getElementById('status').className = 'status connected';
+            document.getElementById('messageInput').disabled = false;
+            document.getElementById('sendBtn').disabled = false;
+            document.getElementById('loadHistoryBtn').disabled = false;
+        };
+
+        ws.onmessage = (event) => {
+            const data = JSON.parse(event.data);
+            console.log('Received:', data);
+            
+            if (data.type === 'message' && data.sender_id !== currentUserId) {
+                // Solo mostrar mensajes de otros usuarios
+                // (los propios ya se mostraron al enviar)
+                displayMessage(data);
+            } else if (data.type === 'sent_confirmation') {
+                // Confirmación de mensaje enviado - ya se mostró al enviar
+                console.log('Message sent and saved with ID:', data.id);
+            } else if (data.type === 'connection') {
+                addSystemMessage(data.message);
+            }
+        };
+
+        ws.onerror = (error) => {
+            console.error('WebSocket error:', error);
+            addSystemMessage('Connection error occurred');
+        };
+
+        ws.onclose = () => {
+            console.log('Disconnected from WebSocket');
+            document.getElementById('status').textContent = 'Disconnected';
+            document.getElementById('status').className = 'status disconnected';
+            document.getElementById('messageInput').disabled = true;
+            document.getElementById('sendBtn').disabled = true;
+            ws = null;
+        };
+    }
+
+    function disconnect() {
+        if (ws) {
+            ws.close();
+        }
+    }
+
+    function sendMessage() {
+        const receiverIdValue = document.getElementById('receiverId').value;
+        const content = document.getElementById('messageInput').value.trim();
+
+        if (!receiverIdValue) {
+            alert('Please enter Receiver User ID');
+            return;
+        }
+
+        if (!content) {
+            return;
+        }
+
+        if (ws && ws.readyState === WebSocket.OPEN) {
+            const message = {
+                receiver_id: parseInt(receiverIdValue),
+                content: content
+            };
+            
+            // Mostrar el mensaje inmediatamente en la interfaz
+            const tempMessage = {
+                sender_id: currentUserId,
+                receiver_id: parseInt(receiverIdValue),
+                content: content,
+                timestamp: new Date().toISOString()
+            };
+            displayMessage(tempMessage);
+            
+            // Enviar al servidor
+            ws.send(JSON.stringify(message));
+            document.getElementById('messageInput').value = '';
+        }
+    }
+
+    function displayHistoryMessage(data) {
+        const messagesDiv = document.getElementById('messages');
+        const messageDiv = document.createElement('div');
+        
+        const isSent = data.sender_id === currentUserId;
+        messageDiv.className = `message ${isSent ? 'sent' : 'received'}`;
+        
+        const time = new Date(data.created_at).toLocaleTimeString();
+        const date = new Date(data.created_at).toLocaleDateString();
+        
+        messageDiv.innerHTML = `
+            <div>${escapeHtml(data.content)}</div>
+            <div class="message-info">
+                ${isSent ? 'You' : `User ${data.sender_id}`} • ${time} ${date}
+            </div>
+        `;
+        
+        messagesDiv.appendChild(messageDiv);
+    }
+
+    function displayMessage(data) {
+        const messagesDiv = document.getElementById('messages');
+        const messageDiv = document.createElement('div');
+        
+        const isSent = data.sender_id === currentUserId;
+        messageDiv.className = `message ${isSent ? 'sent' : 'received'}`;
+        
+        const time = new Date(data.timestamp || data.created_at).toLocaleTimeString();
+        messageDiv.innerHTML = `
+            <div>${escapeHtml(data.content)}</div>
+            <div class="message-info">
+                ${isSent ? 'You' : `User ${data.sender_id}`} • ${time}
+            </div>
+        `;
+        
+        messagesDiv.appendChild(messageDiv);
+        messagesDiv.scrollTop = messagesDiv.scrollHeight;
+    }
+
+    function addSystemMessage(message) {
+        const messagesDiv = document.getElementById('messages');
+        const messageDiv = document.createElement('div');
+        messageDiv.className = 'loading-indicator';
+        messageDiv.textContent = message;
+        messagesDiv.appendChild(messageDiv);
+    }
+
+    function escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+</script>
